@@ -135,6 +135,23 @@ async def start_taxi_drive(
 
 
 @router.post(
+    "/{order_id}/cancel",
+    status_code=status.HTTP_200_OK,
+    response_model=OrderResponceSchema
+)
+async def cancel_taxi_drive(
+    order_id: int,
+    session: AsyncSession = Depends(get_session),
+    token_data: TokenPayload = Depends(security.access_token_required)
+):
+    service = RideService(db=session)
+    return await service.cancel_trip(
+        order_id=order_id,
+        user_id=int(token_data.sub)
+    )
+
+
+@router.post(
     "/{order_id}/finish",
     status_code=status.HTTP_201_CREATED,
     response_model=OrderResponceSchema

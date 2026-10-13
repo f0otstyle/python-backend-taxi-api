@@ -38,6 +38,34 @@ class RideService:
         await self.cache.delete(entity=ORDER_ENTITY, identifier="list")
         return updated
 
+    async def cancel_trip(self, order_id: int, user_id: int):
+        order = await self.order_repo.get_by_id(order_id)
+        if not order:
+            logger.info(f'Заказ {order_id} не найден')
+            raise HTTPException(status_code=404, detail="Заказ не найден")
+        if order.user_id != user_id:
+            raise HTTPException(403, "Это не ваш заказ")
+        if order.status not in [
+            OrderStatus.CREATED.value,
+            OrderStatus.ACCEPTED.value
+             ]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Невозможно отменить заказ в статусе '{order.status}'"
+            )
+        updated = await self.order_repo.update_order_status(
+            order_id=order_id,
+            new_status=OrderStatus.CANCELLED.value,
+            expected_status=order.status,
+            expected_driver_id=order.driver_id
+        )
+        if not updated:
+            raise HTTPException(409, "Поездка уже начата или заказ неактивен")
+        await self.db.commit()
+        await self.cache.delete(entity=ORDER_ENTITY, identifier=str(order_id))
+        await self.cache.delete(entity=ORDER_ENTITY, identifier="list")
+        return updated
+
     async def finish_payment_for_the_trip(
             self,
             order_id: int
