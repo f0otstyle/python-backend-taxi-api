@@ -1,0 +1,12 @@
+uvicorn
+fastapi
+asyncpg
+pwdlib[argon2]
+email-validator
+PyJWT>=2.10,<3
+sqlalchemy[asyncio]>=2.0,<2.1
+pydantic-settings
+redis
+pytest
+requests
+alembic>=1.13,<2

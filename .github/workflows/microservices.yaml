@@ -1,0 +1,57 @@
+name: Microservices
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ALLOW_TEST_TOPUP: "true"
+      ALLOW_TEST_DRIVER_REGISTRATION: "true"
+      FLAT_TRIP_PRICE: "350.00"
+      TAXI_COMPOSE_PROJECT: taxi-e2e-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Configure isolated test environment
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              for key in ("JWT_SECRET_KEY", "POSTGRES_PASSWORD", "GUEST_PASSWORD"):
+                  env.write(f"{key}={secrets.token_hex(32)}\n")
+              env.write("GUEST_USER=taxi_ci\n")
+          PY
+
+      - name: Run isolated regressions
+        run: |
+          python -m pip install -r payment-service/requirements.txt pytest httpx ruff
+          python -m ruff check --select E9,F63,F7,F82 auth-service driver-service offer-service order-service payment-service ride-service db_revisions tests/microservices kafka_delivery.py microservice_runtime.py outbox_delivery.py schema_migration.py
+          python -m pytest -q tests/microservices
+
+      - name: Start microservices
+        run: docker compose --project-name "$TAXI_COMPOSE_PROJECT" -f docker-compose.yaml up --build --wait --wait-timeout 240
+
+      - name: Run live scenarios
+        env:
+          TAXI_E2E: "1"
+        run: python -m pytest -q tests/microservices/test_trip_e2e.py
+
+      - name: Collect test environment status on failure
+        if: failure()
+        run: |
+          docker compose --project-name "$TAXI_COMPOSE_PROJECT" -f docker-compose.yaml ps --all
+          docker compose --project-name "$TAXI_COMPOSE_PROJECT" -f docker-compose.yaml logs --tail=80
+
+      - name: Stop isolated test environment
+        if: always()
+        run: docker compose --project-name "$TAXI_COMPOSE_PROJECT" -f docker-compose.yaml down -v

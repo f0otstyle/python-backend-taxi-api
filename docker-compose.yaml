@@ -1,46 +1,241 @@
+# Локальный стенд шести микросервисов. Запуск описан в MICROSERVICES.md.
+
+name: taxi-micro
+
+x-common-env: &common-env
+  POSTGRES_USER: ${POSTGRES_USER:-pgAdmin}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  KAFKA_HOST: kafka
+  KAFKA_PORT: "9092"
+  GUEST_USER: ${GUEST_USER:-guest}
+  GUEST_PASSWORD: ${GUEST_PASSWORD:-guest}
+  RABBITMQ__HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  # order-service ходит в payment-service по HTTP внутри compose-сети
+  PAYMENT_SERVICE_URL: http://payment-service:8081
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}
+  AUTO_MIGRATE_SCHEMA: ${AUTO_MIGRATE_SCHEMA:-true}
+
+x-api-healthcheck: &api-healthcheck
+  test:
+    - CMD
+    - python
+    - -c
+    - "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['SERVICE_PORT'] + '/ready', timeout=3).close()"
+  interval: 3s
+  timeout: 5s
+  retries: 20
+  start_period: 15s
+
 services:
-  backend:
-    build: .
-    env_file: .env
-    ports:
-      - "127.0.0.1:8090:8000"
-    environment:
-      DB_HOST: "${DB_HOST}"
-      DB_PORT: "${DB_PORT}"
-      POSTGRES_USER: "${POSTGRES_USER}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
-      POSTGRES_DB: "${POSTGRES_DB}"
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
-      REDIS_HOST: "${REDIS_HOST}"
-      REDIS_PORT: "${REDIS_PORT}"
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    restart: always
-    
-  db:
+  postgres:
     image: postgres:16-alpine
-    env_file: .env
     environment:
-      POSTGRES_USER: "${POSTGRES_USER}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
-      POSTGRES_DB: "${POSTGRES_DB}" 
+      POSTGRES_USER: ${POSTGRES_USER:-pgAdmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/init-dbs:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\""]
+      interval: 5s
       timeout: 5s
-  
+      retries: 12
+
   redis:
-    image: redis:alpine
-    ports:
-      - "127.0.0.1:6379:6379"
+    image: redis:7-alpine
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
+  kafka:
+    # bitnami/kafka удалён из Docker Hub (политика Broadcom) — официальный образ Apache
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: 0
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:3.7.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in offer.events offer.search offer.accepted offer.decision order.cancelled ride.cancelled ride.finished payment.events payment.completed payment.failed taxi.invalid-events; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --partitions 3 --replication-factor 1 --topic "$$topic"
+        done
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${GUEST_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${GUEST_PASSWORD:-guest}
+    volumes:
+      - rabbit_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  auth-service:
+    build:
+      context: .
+      dockerfile: auth-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: auth_db
+      POSTGRES_USER: ${AUTH_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8001"
+    ports:
+      - "127.0.0.1:${AUTH_PORT:-8001}:8001"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: on-failure
+
+  order-service:
+    build:
+      context: .
+      dockerfile: order-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: order_db
+      POSTGRES_USER: ${ORDER_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${ORDER_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8000"
+      FLAT_TRIP_PRICE: ${FLAT_TRIP_PRICE:-350.00}
+    ports:
+      - "127.0.0.1:${ORDER_PORT:-8000}:8000"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+  offer-service:
+    build:
+      context: .
+      dockerfile: offer-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: offer_db
+      POSTGRES_USER: ${OFFER_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${OFFER_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8002"
+    ports:
+      - "127.0.0.1:${OFFER_PORT:-8002}:8002"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
+
+  driver-service:
+    build:
+      context: .
+      dockerfile: driver-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: driver_db
+      POSTGRES_USER: ${DRIVER_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${DRIVER_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8003"
+      ALLOW_TEST_DRIVER_REGISTRATION: ${ALLOW_TEST_DRIVER_REGISTRATION:-false}
+    ports:
+      - "127.0.0.1:${DRIVER_PORT:-8003}:8003"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
+
+  ride-service:
+    build:
+      context: .
+      dockerfile: ride-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: ride_db
+      POSTGRES_USER: ${RIDE_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${RIDE_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8004"
+    ports:
+      - "127.0.0.1:${RIDE_PORT:-8004}:8004"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: payment-service/Dockerfile
+    environment:
+      <<: *common-env
+      POSTGRES_DB: payment_db
+      POSTGRES_USER: ${PAYMENT_DB_USER:-${POSTGRES_USER:-pgAdmin}}
+      POSTGRES_PASSWORD: ${PAYMENT_DB_PASSWORD:-${POSTGRES_PASSWORD:-postgres}}
+      SERVICE_PORT: "8081"
+      ALLOW_TEST_TOPUP: ${ALLOW_TEST_TOPUP:-false}
+    ports:
+      - "127.0.0.1:${PAYMENT_PORT:-8081}:8081"
+    healthcheck: *api-healthcheck
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
 
 volumes:
-  db_data:
+  pg_data:
   redis_data:
+  kafka_data:
+  rabbit_data:
