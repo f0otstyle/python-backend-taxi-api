@@ -1,5 +1,3 @@
-from decimal import Decimal
-
 from .constants import BASE_URL
 
 
@@ -25,4 +23,3 @@ def test_cancel_order_wrong_user(order_fixture, user_cookie_fixture):
                             )
 
     assert responce.status_code == 403
-

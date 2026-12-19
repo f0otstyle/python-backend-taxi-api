@@ -100,7 +100,9 @@ pip install -r requirements.txt
 ### Запустите проект
 ```bash
 # Поднять всё через Docker
-docker-compose up -d --build
+docker compose up -d --build
 # Запуск тестов
-pytest -v
+python -m pytest -v scr/tests
 
+В PowerShell пример окружения можно скопировать командой `Copy-Item .env.example .env`.
+Локальный API со Swagger доступен по адресу http://localhost:8090/docs.
