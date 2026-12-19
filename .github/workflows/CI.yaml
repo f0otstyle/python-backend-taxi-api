@@ -30,12 +30,12 @@ jobs:
           done
 
       - name: Start application
-        run: docker compose up -d backend
+        run: docker compose up -d --build backend
 
       - name: Wait for application
         run: |
           for i in {1..30}; do
-            curl -s http://localhost:8090/docs > /dev/null && break
+            curl -fsS http://localhost:8090/docs > /dev/null && break
             sleep 2
           done
 
@@ -43,7 +43,7 @@ jobs:
         run: pip install pytest requests
 
       - name: Run tests
-        run: pytest -v
+        run: python -m pytest -v scr/tests
 
       - name: Stop containers
         if: always()
