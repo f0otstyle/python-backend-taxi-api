@@ -1,0 +1,10 @@
+uvicorn
+fastapi
+asyncpg
+sqlalchemy[asyncio]>=2.0,<2.1
+aiokafka
+aio-pika
+pydantic-settings
+pwdlib[argon2]
+PyJwt
+alembic>=1.13,<2

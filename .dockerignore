@@ -4,6 +4,7 @@ db.sqlite3
 .idea
 .vscode
 .env
+**/.env
 .venv
 migrations/
 *.pdf
@@ -12,3 +13,9 @@ migrations/
 !requirements.json
 *.sqlite3
 *.db
+__pycache__
+*.pyc
+.mypy_cache
+.pytest_cache
+.zcode
+.github
